@@ -161,7 +161,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#111827;color:#dbeafe;
 
     <section id="panel-infer" class="panel">
       <section id="aoPdfCards" class="ao-card-strip">
-        <div class="ao-card-tools"><b>已核验文档 · 用例卡片</b><a class="btn secondary small" href="pdf.html">导入 PDF</a><button id="pdfRefreshCards" class="btn secondary small">读取已核验卡片</button><button id="pdfClearCards" class="btn secondary small">清空卡片</button><button id="pdfRunAll" class="btn small">全部导入并生成</button><button id="pdfStopBatch" class="btn secondary small" disabled>本条完成后停止</button><button id="pdfExportAll" class="btn secondary small">导出所有表格</button><button id="pdfSelectAll" class="btn secondary small">全选</button><button id="pdfExportOne" class="btn success small" disabled>导出选中为单个用例</button></div>
+        <div class="ao-card-tools"><b>已核验文档 · 用例卡片</b><a class="btn secondary small" href="pdf.html">导入 PDF</a><button id="pdfRefreshCards" class="btn secondary small">读取已核验卡片</button><button id="pdfClearCards" class="btn secondary small">清空卡片</button><button id="pdfRunAll" class="btn small">全部导入并生成</button><button id="pdfStopBatch" class="btn secondary small" disabled>本条完成后停止</button><button id="pdfExportAll" class="btn secondary small">导出所有表格</button><button id="pdfSelectAll" class="btn secondary small">全选</button><button id="pdfUnselectAll" class="btn secondary small">全取消</button><button id="pdfExportOne" class="btn success small" disabled>导出选中为单个用例</button></div>
         <div id="pdfCardBelt" class="ao-card-belt"><span class="muted">先在 PDF 页面核验文档，或继续直接输入文本。</span></div><div id="pdfBatchStatus"></div>
       </section>
       <div class="card">
@@ -840,6 +840,6 @@ loadSamples();
 checkHealth();
 setInterval(checkHealth,30000);
 </script>
-<script src="pdf-cards.js?v=20261129-batch"></script>
+<script src="pdf-cards.js?v=20261129-fill"></script>
 </body>
 </html>
