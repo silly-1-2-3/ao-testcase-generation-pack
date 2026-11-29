@@ -59,7 +59,7 @@ def make_cards(payload, doc_id, filename, header_spec=DEFAULT_HEADERS):
         urls(content)
         result.append(dict(id=f'{doc_id}:{path}',document_id=doc_id,filename=filename,
                            label=label,text=json.dumps(content,ensure_ascii=False,indent=2)))
-    def visit(t,path,context):
+    def visit(t,path,context,parent_index=''):
         if matches(t) and t.get('orientation','vertical')=='vertical':
             seq=next((i for i,h in enumerate(t['headers']) if structured._norm(h) in {'序号','工步','编号'}),None)
             groups={}
@@ -85,7 +85,7 @@ def make_cards(payload, doc_id, filename, header_spec=DEFAULT_HEADERS):
                     parent_value['rows']=[parent]
                     ordered.append(('parent',parent_value,f'{path}.{parent_key}',f'工步 {parent_key}' if seq is not None else parent_key))
                     for ci,kid in enumerate(kids):
-                        ordered.append(('child',kid,f'{path}.r{ri}.n{ci}',context+[{'headers':t['headers'],'rows':[parent]}]))
+                        ordered.append(('child',kid,f'{path}.r{ri}.n{ci}',context+[{'headers':t['headers'],'rows':[parent]}],parent_key))
                     continue
                 index=''
                 if seq is not None:
@@ -101,13 +101,20 @@ def make_cards(payload, doc_id, filename, header_spec=DEFAULT_HEADERS):
                     add(event[1],event[2],event[3],context)
                     continue
                 if event[0]=='child':
-                    visit(*event[1:])
+                    visit(event[1],event[2],event[3],event[4])
                     continue
                 key=event[1]
                 rows=groups[key]
                 value={k:copy.deepcopy(v) for k,v in t.items() if k not in {'rows','nested_tables'}}
                 value['rows']=rows
-                add(value,f'{path}.{key}',f'工步 {key}' if seq is not None else key,context)
+                label=key
+                if seq is not None:
+                    if parent_index and key:
+                        sub=str(key).split('.',1)[-1]
+                        label=f'工步 {parent_index}.{sub}'
+                    else:
+                        label=f'工步 {key}'
+                add(value,f'{path}.{key}',label,context)
             for ci,kid in enumerate(t.get('nested_tables',[])): visit(kid,f'{path}.n{ci}',context)
         elif any(has_match(k) for k in children(t)):
             for ci,kid in enumerate(children(t)):

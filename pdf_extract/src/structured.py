@@ -579,43 +579,104 @@ def _merge_cell_text(target: Cell, continuation: Cell) -> None:
     setattr(target, "continuations", continuations)
 
 
-def _merge_cross_page_tables(roots: list[Table]) -> list[Table]:
-    """Merge repeated-header pages whose sequence column is intentionally blank.
+def _row_sequence_text(table: "Table", row: list) -> str:
+    """Sequence text of a row from the first populated sequence column."""
+    for column in _sequence_columns(table):
+        if column < len(row):
+            cell = row[column]
+            if cell.text.strip():
+                return cell.text.strip()
+    return ""
 
-    Header cell x ranges act as persistent column bands.  A same-header table
-    on the immediately following page is a continuation only when it has no
-    value in a sequence column.  Text cells are appended to the matching last
-    row columns, and inner tables are tagged for the previous content column.
+
+def _first_sequence_text(table: "Table") -> str:
+    for row in table.rows:
+        text = _row_sequence_text(table, row)
+        if text:
+            return text
+    return ""
+
+
+def _last_sequence_text(table: "Table") -> str:
+    for row in reversed(table.rows):
+        text = _row_sequence_text(table, row)
+        if text:
+            return text
+    return ""
+
+
+def _sequence_tuple(text: str):
+    """Parse an outline number ('2.7', '10', '2.1.3') into an int tuple; None if non-numeric."""
+    if not text:
+        return None
+    numbers = tuple(int(m.group(0)) for m in re.finditer(r"\d+", text))
+    return numbers if numbers else None
+
+
+def _is_continuous_sequence(prev_text: str, next_text: str) -> bool:
+    """Whether next continues prev by incrementing the last component by one.
+
+    Handles flat integers (1 -> 2 -> 3) and dotted outlines (2.1 -> 2.2 -> 2.3,
+    2.9 -> 2.10).  Only same-depth sequences continue; '2' -> '2.1' does not.
+    """
+    prev = _sequence_tuple(prev_text)
+    nxt = _sequence_tuple(next_text)
+    if not prev or not nxt or len(prev) != len(nxt):
+        return False
+    return prev[:-1] == nxt[:-1] and nxt[-1] == prev[-1] + 1
+
+
+def _merge_cross_page_tables(roots: list[Table]) -> list[Table]:
+    """Merge repeated-header pages that continue the previous page.
+
+    Two continuation kinds are recognized:
+    * blank sequence column (inherit the previous value) -> text appended to the
+      last row;
+    * explicit sequence that continues numerically (2.1 -> 2.2 -> ... or 1 -> 2)
+      -> the continuation rows are appended as new rows.
     """
     merged: list[Table] = []
     latest: dict[tuple[str, ...], tuple[Table, int]] = {}
     for table in sorted(roots, key=lambda item: (item.page, item.bbox[1], item.bbox[0])):
         signature = tuple(_norm(cell.text) for cell in table.header_cells)
         previous_state = latest.get(signature)
-        can_continue = (
+        blank_continuation = (
             bool(_sequence_columns(table))
             and not _has_sequence_value(table)
             and previous_state is not None
             and table.page == previous_state[1] + 1
         )
-        if not can_continue:
+        explicit_continuation = (
+            bool(_sequence_columns(table))
+            and _has_sequence_value(table)
+            and previous_state is not None
+            and table.page == previous_state[1] + 1
+            and _is_continuous_sequence(
+                _last_sequence_text(previous_state[0]), _first_sequence_text(table)
+            )
+        )
+        if not (blank_continuation or explicit_continuation):
             merged.append(table)
             latest[signature] = (table, table.page)
             continue
 
         previous = previous_state[0]
-        target_row = previous.rows[-1] if previous.rows else []
-        for row in table.rows:
-            for source_cell in row:
-                column = _column_for_cell(table, source_cell)
-                targets = [
-                    cell for cell in target_row
-                    if _column_for_cell(previous, cell) == column
-                ]
-                if targets:
-                    _merge_cell_text(targets[-1], source_cell)
-                else:
-                    target_row.append(source_cell)
+        if blank_continuation:
+            target_row = previous.rows[-1] if previous.rows else []
+            for row in table.rows:
+                for source_cell in row:
+                    column = _column_for_cell(table, source_cell)
+                    targets = [
+                        cell for cell in target_row
+                        if _column_for_cell(previous, cell) == column
+                    ]
+                    if targets:
+                        _merge_cell_text(targets[-1], source_cell)
+                    else:
+                        target_row.append(source_cell)
+        else:
+            # explicit continuation: append rows as new rows
+            previous.rows.extend(table.rows)
 
         destination_column = _content_column(previous)
         for child in table.nested:

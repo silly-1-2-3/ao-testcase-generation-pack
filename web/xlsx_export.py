@@ -590,6 +590,162 @@ def _styles_xml() -> str:
     )
 
 
+def _simple_sheet_xml(rows: list[dict[str, Any]], columns: list[str]) -> str:
+    """Plain table sheet: one header row + data rows, no metadata block."""
+    table_columns = ["行号", *columns]
+    column_count = len(table_columns)
+    xml_rows = [_row_xml(1, table_columns, 4, height=30)]
+    for index, row in enumerate(rows):
+        style = (
+            7 if str(row.get("步骤层级", "")).strip() == "执行步骤"
+            else (5 if index % 2 == 0 else 6)
+        )
+        values = [index + 1, *[row.get(column, "") for column in columns]]
+        xml_rows.append(_row_xml(index + 2, values, style, height=40))
+    last_column = _column_name(column_count)
+    last_row = 1 + len(rows)
+    auto_filter = (
+        f'<autoFilter ref="A1:{last_column}{last_row}"/>' if rows else ""
+    )
+    return _xml_document(
+        f"""
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:{last_column}{last_row}"/>
+  <sheetViews>
+    <sheetView workbookViewId="0" showGridLines="1" tabSelected="1">
+      <pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>
+      <selection pane="bottomLeft" activeCell="A2" sqref="A2"/>
+    </sheetView>
+  </sheetViews>
+  <sheetFormatPr defaultRowHeight="18"/>
+  {_columns_xml(table_columns, COLUMN_WIDTHS)}
+  <sheetData>{''.join(xml_rows)}</sheetData>
+  {auto_filter}
+  <pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5"
+               header="0.2" footer="0.2"/>
+  <pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+</worksheet>
+"""
+    )
+
+
+def build_simple_workbook(rows: list[dict[str, Any]]) -> bytes:
+    """Return a single-sheet workbook containing only the test-case table."""
+    columns = _ordered_columns(rows, rows)
+    sheet = _simple_sheet_xml(rows, columns)
+    created_at = (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    content_types = _xml_document(
+        """
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+  <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
+</Types>
+"""
+    )
+    root_relationships = _xml_document(
+        """
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
+</Relationships>
+"""
+    )
+    workbook = _xml_document(
+        """
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <bookViews><workbookView xWindow="120" yWindow="120" windowWidth="24000" windowHeight="15000"/></bookViews>
+  <sheets>
+    <sheet name="测试用例" sheetId="1" r:id="rId1"/>
+  </sheets>
+  <calcPr calcId="191029" fullCalcOnLoad="1"/>
+</workbook>
+"""
+    )
+    workbook_relationships = _xml_document(
+        """
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>
+"""
+    )
+    core_properties = _xml_document(
+        f"""
+<cp:coreProperties
+  xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+  xmlns:dc="http://purl.org/dc/elements/1.1/"
+  xmlns:dcterms="http://purl.org/dc/terms/"
+  xmlns:dcmitype="http://purl.org/dc/dcmitype/"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <dc:title>{_xml_text("AO 测试用例")}</dc:title>
+  <dc:creator>AO Test Case R&amp;D Platform</dc:creator>
+  <cp:lastModifiedBy>AO Test Case R&amp;D Platform</cp:lastModifiedBy>
+  <dcterms:created xsi:type="dcterms:W3CDTF">{created_at}</dcterms:created>
+  <dcterms:modified xsi:type="dcterms:W3CDTF">{created_at}</dcterms:modified>
+</cp:coreProperties>
+"""
+    )
+    app_properties = _xml_document(
+        """
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
+            xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">
+  <Application>AO Test Case R&amp;D Platform</Application>
+  <DocSecurity>0</DocSecurity>
+  <ScaleCrop>false</ScaleCrop>
+  <HeadingPairs>
+    <vt:vector size="2" baseType="variant">
+      <vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant>
+      <vt:variant><vt:i4>1</vt:i4></vt:variant>
+    </vt:vector>
+  </HeadingPairs>
+  <TitlesOfParts>
+    <vt:vector size="1" baseType="lpstr">
+      <vt:lpstr>测试用例</vt:lpstr>
+    </vt:vector>
+  </TitlesOfParts>
+  <Company></Company>
+  <LinksUpToDate>false</LinksUpToDate>
+  <SharedDoc>false</SharedDoc>
+  <HyperlinksChanged>false</HyperlinksChanged>
+  <AppVersion>1.0</AppVersion>
+</Properties>
+"""
+    )
+
+    output = BytesIO()
+    with zipfile.ZipFile(
+        output,
+        "w",
+        compression=zipfile.ZIP_DEFLATED,
+        compresslevel=6,
+    ) as archive:
+        parts = {
+            "[Content_Types].xml": content_types,
+            "_rels/.rels": root_relationships,
+            "docProps/core.xml": core_properties,
+            "docProps/app.xml": app_properties,
+            "xl/workbook.xml": workbook,
+            "xl/_rels/workbook.xml.rels": workbook_relationships,
+            "xl/styles.xml": _styles_xml(),
+            "xl/worksheets/sheet1.xml": sheet,
+        }
+        for path, content in parts.items():
+            archive.writestr(path, content.encode("utf-8"))
+    return output.getvalue()
+
+
 def build_ao_workbook(
     *,
     variant: str,

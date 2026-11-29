@@ -1,0 +1,64 @@
+{
+  "format": "device-csv-conversion-v1",
+  "command_csv": {
+    "path": "/data/home/yehaotian/ao_project/retrieval/production/tests/fixtures/device_commands.csv",
+    "sha256": "064f44b844968a9809a5023bf303c3a0b4641890f53e1b5cbc4ec84557bb0e48",
+    "encoding": "utf-8-sig",
+    "delimiter": ",",
+    "rows": 4,
+    "headers": [
+      "device_command_id",
+      "dev_cat_id",
+      "command_desc",
+      "command_code",
+      "param_type",
+      "param_desc",
+      "test_data_standard_id",
+      "res_type",
+      "timeout",
+      "paint",
+      "paint_model_id",
+      "deleted",
+      "created_at",
+      "updated_at",
+      "created_by",
+      "updated_by"
+    ]
+  },
+  "category_csv": {
+    "path": "/data/home/yehaotian/ao_project/retrieval/production/tests/fixtures/device_categories.csv",
+    "sha256": "3e50c1c278e63154185f36a16ceb9f1e73540bd8c628706c5879bc0237e6635b",
+    "encoding": "utf-8-sig",
+    "delimiter": ",",
+    "rows": 3,
+    "headers": [
+      "dev_cat_id",
+      "dev_cat_name",
+      "dev_cat_desc",
+      "deleted",
+      "created_at",
+      "updated_at",
+      "created_by",
+      "updated_by",
+      "subject_id",
+      "device_cat_code",
+      "device_cat_alias",
+      "is_support_device"
+    ]
+  },
+  "output": {
+    "path": "/data/home/yehaotian/ao_project/retrieval/device_corpus.jsonl",
+    "records": 2,
+    "sha256": "7781f53dec8f85cce3059302c05f484a9d8901a86b9e86166b9f83a77ca6cc5f"
+  },
+  "statistics": {
+    "active_categories": 2,
+    "deleted_categories_skipped": 1,
+    "deleted_commands_skipped": 1,
+    "orphan_commands_rejected": 1,
+    "missing_command_code_fallback_to_id": 0,
+    "duplicate_category_ids": [],
+    "duplicate_command_ids": [],
+    "rejected_records": 1
+  }
+}

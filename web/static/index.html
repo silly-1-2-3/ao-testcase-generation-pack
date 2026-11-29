@@ -20,8 +20,8 @@ button,input,select,textarea{font:inherit}
 .brand strong{display:block;font-size:18px;line-height:1.45}
 .brand span{display:block;color:#a9b8d0;font-size:11px;margin-top:5px}
 .nav{display:grid;gap:8px;margin-top:22px}
-.nav button{width:100%;border:0;border-radius:9px;padding:11px 12px;text-align:left;color:#cbd5e1;background:transparent;cursor:pointer}
-.nav button:hover,.nav button.active{background:#24365c;color:#fff}.pdf-nav-link{display:flex;align-items:center;gap:9px;width:100%;border-radius:9px;padding:11px 12px;color:#cbd5e1;background:transparent;text-decoration:none;font-size:14px}.pdf-nav-link:hover{background:#24365c;color:#fff}.pdf-nav-link span{flex:1}
+.nav button,.pdf-nav-link{width:100%;border:0;border-radius:9px;padding:11px 12px;text-align:left;color:#cbd5e1;background:transparent;cursor:pointer}
+.nav button:hover,.nav button.active,.pdf-nav-link:hover{background:#24365c;color:#fff}.pdf-nav-link{display:block;text-decoration:none}
 .mini-status{position:absolute;left:16px;right:16px;bottom:20px;font-size:11px;color:#a9b8d0;line-height:1.9}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#64748b}
 .dot.on{background:#22c55e}.dot.warn{background:#f59e0b}.dot.off{background:#ef4444}
@@ -42,6 +42,8 @@ button,input,select,textarea{font:inherit}
 .notice.info{background:var(--blue2);color:#1e40af}.notice.ok{background:var(--green2);color:#166534}
 .notice.warn{background:var(--orange2);color:#9a3412}.notice.error{background:var(--red2);color:#991b1b}
 .controls{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.auto-apply-label{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:13px;color:var(--ink)}
+.auto-apply-label input{width:14px;height:14px;margin:0;padding:0;accent-color:var(--blue)}
 input[type=text],select,textarea{border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:var(--ink)}
 input[type=text],select{height:38px;padding:0 10px}input[type=text]{min-width:220px}
 textarea{width:100%;min-height:185px;padding:13px;line-height:1.65;resize:vertical}
@@ -101,7 +103,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#111827;color:#dbeafe;
     <div class="nav">
       <button class="active" data-panel="eval" onclick="showPanel('eval')">📊 成对评测</button>
       <button data-panel="infer" onclick="showPanel('infer')">⚡ 实时对比</button>
-      <a class="pdf-nav-link" href="pdf.html">▣ <span>PDF 转换与核验</span></a>
+      <a class="pdf-nav-link" href="pdf.html">📄 PDF 转换与核验</a>
       <button data-panel="status" onclick="showPanel('status')">ℹ️ 系统状态</button>
     </div>
     <div class="mini-status">
@@ -159,7 +161,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#111827;color:#dbeafe;
 
     <section id="panel-infer" class="panel">
       <section id="aoPdfCards" class="ao-card-strip">
-        <div class="ao-card-tools"><b>已核验文档 · 用例卡片</b><a class="btn secondary small" href="pdf.html">导入 PDF</a><button id="pdfRefreshCards" class="btn secondary small">读取已核验卡片</button><button id="pdfRunAll" class="btn small">全部导入并生成</button><button id="pdfStopBatch" class="btn secondary small" disabled>本条完成后停止</button><button id="pdfExportAll" class="btn secondary small">导出所有表格</button></div>
+        <div class="ao-card-tools"><b>已核验文档 · 用例卡片</b><a class="btn secondary small" href="pdf.html">导入 PDF</a><button id="pdfRefreshCards" class="btn secondary small">读取已核验卡片</button><button id="pdfClearCards" class="btn secondary small">清空卡片</button><button id="pdfRunAll" class="btn small">全部导入并生成</button><button id="pdfStopBatch" class="btn secondary small" disabled>本条完成后停止</button><button id="pdfExportAll" class="btn secondary small">导出所有表格</button><button id="pdfSelectAll" class="btn secondary small">全选</button><button id="pdfExportOne" class="btn success small" disabled>导出选中为单个用例</button></div>
         <div id="pdfCardBelt" class="ao-card-belt"><span class="muted">先在 PDF 页面核验文档，或继续直接输入文本。</span></div><div id="pdfBatchStatus"></div>
       </section>
       <div class="card">
@@ -172,6 +174,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#111827;color:#dbeafe;
             <option value="compare+compressed">训练同款压缩 Prompt</option>
             <option value="compare+full">完整 Prompt</option>
           </select>
+          <label class="auto-apply-label" title="勾选后设备检索会把 picker 选中的设备自动写入表格（replace 模式）；不勾选只给候选（annotate 模式）"><input type="checkbox" id="autoApplyDevice"> 自动填入设备</label>
           <button id="compareButton" class="btn" onclick="runComparison()">同时运行 Base 与 LoRA</button>
           <span id="inferStatus" class="muted"></span>
         </div>
@@ -306,7 +309,8 @@ function retrievalDecisionLabel(value){
     review_known_identifier_not_retrieved:"已知指令未进入候选，需复核",
     review_known_identifier_no_candidate:"已知指令但无候选，需复核",
     review_unknown_identifier:"未知指令，提供候选待复核",
-    no_candidate:"未检索到候选"
+    no_candidate:"未检索到候选",
+    picked:"LLM picker 已挑选（候选供复核）"
   };
   return labels[value]||String(value||"未知");
 }
@@ -395,6 +399,9 @@ function renderDeviceRetrieval(data,key){
     " · "+Number(data.corpus_records||0)+" 条语料 · 处理 "+Number(data.processed_rows||0)+
     " 行 · "+(Number(data.elapsed_ms||0)/1000).toFixed(2)+
     "s · 系统不会自动改写；只有点击按钮才修改当前页面副本</div>"+
+    '<div class="notice warn" style="margin-bottom:8px">应用候选时设备会挂在“录值/选值”判据下（优先），'
+    +'将该判据“是否使用设备”改为“是”并新增“执行步骤”行。若同一步骤有多个“录值/选值”判据，'
+    +'规则只能选第一个，可能挂错判据，请人工核对位置。</div>'+
     table+candidates+"</div>";
 }
 function applyRetrievalCandidate(key,rowIndex,candidateIndex){
@@ -404,53 +411,66 @@ function applyRetrievalCandidate(key,rowIndex,candidateIndex){
     item=>Number(item.row_index)===Number(rowIndex)
   );
   const candidate=audit?.candidates?.[candidateIndex];
-  const originalRow=result?.table?.[rowIndex];
-  const finalRow=state?.finalRows?.[rowIndex];
-  if(!candidate||!originalRow||!finalRow){
+  const rows=state?.finalRows;
+  if(!candidate||!rows){
     window.alert("无法定位检索候选或输出行，请重新运行推理。");
     return;
   }
-  const nextType=String(candidate["设备类型"]||"");
-  const nextCommand=String(candidate["设备指令号"]||"");
-  if(
-    nextType===String(originalRow["设备类型"]||"")&&
-    nextCommand===String(originalRow["设备指令号"]||"")
-  ){
-    if(state.modifications?.[rowIndex]){
-      undoRetrievalChange(key,rowIndex);
-    }else{
-      window.alert("该候选与模型原结果一致，无需修改。");
-    }
+  if(state.modifications?.[rowIndex]){
+    undoRetrievalChange(key,rowIndex);
     return;
   }
-  finalRow["设备类型"]=nextType;
-  finalRow["设备指令号"]=nextCommand;
+  // find criterion rows under this step (before the next step/case)
+  const criteriaIdx=[];
+  for(let i=Number(rowIndex)+1;i<rows.length;i++){
+    const lvl=String(rows[i]?.["步骤层级"]||"").trim();
+    if(lvl==="判据"){criteriaIdx.push(i);}
+    else if(lvl==="步骤"||lvl==="用例"){break;}
+  }
+  const measureIdx=criteriaIdx.filter(i=>["录值","选值"].includes(String(rows[i]?.["操作类型"]||"").trim()));
+  const targetIdx=measureIdx.length?measureIdx[0]:(criteriaIdx.length?criteriaIdx[criteriaIdx.length-1]:null);
+  const deviceRow={
+    "步骤层级":"执行步骤",
+    "设备类型":String(candidate["设备类型"]||""),
+    "设备单元号":String(candidate["设备单元号"]||""),
+    "设备指令号":String(candidate["设备指令号"]||""),
+    "设备参数":String(candidate["设备参数"]||""),
+    "判据关联标志":""
+  };
+  if(targetIdx!==null){
+    rows[targetIdx]["是否使用设备"]="是";
+    rows.splice(targetIdx+1,0,deviceRow);
+  }else{
+    rows.splice(Number(rowIndex)+1,0,deviceRow);
+  }
   state.modifications[rowIndex]={
     row_index:Number(rowIndex),
     source_decision:audit.decision||"",
-    original:{
-      "设备类型":originalRow["设备类型"]??"",
-      "设备单元号":originalRow["设备单元号"]??"",
-      "设备指令号":originalRow["设备指令号"]??"",
-      "设备参数":originalRow["设备参数"]??""
-    },
-    final:{
-      "设备类型":finalRow["设备类型"]??"",
-      "设备单元号":finalRow["设备单元号"]??"",
-      "设备指令号":finalRow["设备指令号"]??"",
-      "设备参数":finalRow["设备参数"]??""
-    },
     candidate:cloneJson(candidate),
+    inserted_row:deviceRow,
+    target_criterion_index:targetIdx,
+    original:{"设备类型":"","设备单元号":"","设备指令号":"","设备参数":""},
+    final:{
+      "设备类型":deviceRow["设备类型"],
+      "设备单元号":deviceRow["设备单元号"],
+      "设备指令号":deviceRow["设备指令号"],
+      "设备参数":deviceRow["设备参数"]
+    },
     applied_at:new Date().toISOString()
   };
   rerenderLiveModel(key);
 }
 function undoRetrievalChange(key,rowIndex){
   const state=liveState[key];
-  const originalRow=state?.result?.table?.[rowIndex];
-  if(!originalRow||!state.finalRows?.[rowIndex])return;
-  state.finalRows[rowIndex]["设备类型"]=originalRow["设备类型"]??"";
-  state.finalRows[rowIndex]["设备指令号"]=originalRow["设备指令号"]??"";
+  const mod=state?.modifications?.[rowIndex];
+  const rows=state?.finalRows;
+  if(!mod||!rows)return;
+  const insIdx=rows.indexOf(mod.inserted_row);
+  if(insIdx>=0){rows.splice(insIdx,1);}
+  const t=mod.target_criterion_index;
+  if(t!=null&&rows[t]&&rows[t]["是否使用设备"]==="是"){
+    rows[t]["是否使用设备"]="否";
+  }
   delete state.modifications[rowIndex];
   rerenderLiveModel(key);
 }
@@ -621,8 +641,10 @@ function liveModelCard(result,key,label){
     "<span>输出行 <strong>"+Number(result.row_count||0)+"</strong></span>"+
     "<span>输出 Token <strong>"+Number(usage.completion_tokens||0)+"</strong></span></div>"+
     '<div class="result-actions"><button class="btn success small" onclick="exportLiveWorkbook(\''+
-    key+"',this)\">下载当前最终结果 Excel</button>"+resetButton+
-    '<span class="tiny">Excel 同时包含最终结果、原始模型结果和修改审计。</span></div>'+
+    key+"',this,'simple')\">下载表格 Excel</button>"+
+    '<button class="btn secondary small" onclick="exportLiveWorkbook(\''+
+    key+"',this,'compare')\">对比版下载</button>"+resetButton+
+    '<span class="tiny">表格 Excel 仅含测试用例表；对比版含最终结果、原始结果和审计。</span></div>'+
     device+editNotice+'<div class="result-title">当前最终结果（可导出）</div>'+
     renderTable(finalRows)+renderDeviceRetrieval(result.device_retrieval,key)+
     (editCount
@@ -638,7 +660,7 @@ function rerenderLiveModel(key){
   const target=document.getElementById(key==="base"?"baseLive":"loraLive");
   target.innerHTML=liveModelCard(liveState[key]?.result,key,labels[key]);
 }
-async function exportLiveWorkbook(key,button){
+async function exportLiveWorkbook(key,button,mode){
   const state=liveState[key];
   const result=state?.result;
   if(!result?.success||!state.finalRows?.length){
@@ -660,7 +682,8 @@ async function exportLiveWorkbook(key,button){
         original_rows:result.table||[],
         final_rows:state.finalRows,
         modifications:liveModificationList(key),
-        generation:result.generation||{}
+        generation:result.generation||{},
+        mode:mode||"simple"
       })
     });
     if(!response.ok){
@@ -715,7 +738,7 @@ async function runComparison(){
   try{
     const data=await apiJson("/api/infer/compare",{
       method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({ao_text:ao,variant:requestedPromptMode})
+      body:JSON.stringify({ao_text:ao,variant:requestedPromptMode,auto_apply_device:document.getElementById("autoApplyDevice")?.checked||false})
     });
     setLiveResult("base",data.base);
     setLiveResult("lora",data.lora);
@@ -817,6 +840,6 @@ loadSamples();
 checkHealth();
 setInterval(checkHealth,30000);
 </script>
-<script src="pdf-cards.js"></script>
+<script src="pdf-cards.js?v=20261129-batch"></script>
 </body>
 </html>

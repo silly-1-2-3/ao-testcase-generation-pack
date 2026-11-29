@@ -1,0 +1,15 @@
+{
+  "format": "device-bge-index-v2",
+  "corpus_sha256": "7781f53dec8f85cce3059302c05f484a9d8901a86b9e86166b9f83a77ca6cc5f",
+  "model_path": "/data/home/yehaotian/models/BAAI/bge-m3",
+  "records": 2,
+  "dimensions": 1024,
+  "record_ids": [
+    "CMD-001",
+    "CMD-002"
+  ],
+  "document_instruction": "",
+  "query_instruction": "为这个句子生成表示以用于检索相关文章：",
+  "normalize_embeddings": true,
+  "similarity": "cosine_via_normalized_dot_product"
+}

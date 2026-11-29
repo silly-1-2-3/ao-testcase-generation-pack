@@ -46,11 +46,7 @@ TRAIN_DIR = PROJECT_ROOT / "train"
 EVAL_ROOT = PROJECT_ROOT / "eval_results"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-try:
-    from pre.xlsx_export import build_ao_workbook
-except ModuleNotFoundError:
-    # 兼容 ``python pre/server.py``：此时脚本目录本身位于 sys.path。
-    from xlsx_export import build_ao_workbook
+from xlsx_export import build_ao_workbook, build_simple_workbook
 
 
 def _parse_cors_origins(raw_value: str) -> list[str]:
@@ -176,6 +172,13 @@ RETRIEVAL_BGE_THRESHOLD = float(
 RETRIEVAL_BGE_MARGIN = float(
     os.environ.get("AO_RETRIEVAL_BGE_MARGIN", "0.05")
 )
+RETRIEVAL_ENGINE = os.environ.get(
+    "AO_RETRIEVAL_ENGINE",
+    "legacy",
+).strip().lower()
+RETRIEVAL_PROMPTS = _resolve_optional_project_path(
+    os.environ.get("AO_RETRIEVAL_PROMPTS")
+)
 
 VLLM_URL = os.environ.get(
     "VLLM_URL",
@@ -290,12 +293,7 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _eval_layout() -> str:
-    paired_files = (
-        EVAL_DIR / "vllm_compare_summary.json",
-        EVAL_DIR / "base_predictions.jsonl",
-        EVAL_DIR / "lora_predictions.jsonl",
-    )
-    if all(path.is_file() for path in paired_files):
+    if (EVAL_DIR / "vllm_compare_summary.json").is_file():
         return "paired_vllm"
     if (EVAL_DIR / "did_batch_summary.json").is_file():
         return "legacy"
@@ -475,6 +473,11 @@ def _retrieval_warning() -> str | None:
             "当前使用示例设备库，仅用于验证检索链路；候选结果不能作为"
             "现场设备指令依据，且网页不会自动改写模型输出。"
         )
+    if DEVICE_RETRIEVAL_MODE == "replace":
+        return (
+            "检索以 replace 模式运行：检索挑选出的设备会自动写入表格，"
+            "并附带审计信息供复核。"
+        )
     return (
         "检索以 annotate 模式运行：只提供候选与审计信息，"
         "不会自动改写模型输出。"
@@ -494,7 +497,7 @@ def _retrieval_corpus_records() -> int:
 
 
 def _device_retrieval_status() -> dict[str, Any]:
-    enabled = DEVICE_RETRIEVAL_MODE == "annotate"
+    enabled = DEVICE_RETRIEVAL_MODE in ("annotate", "replace")
     ready = (
         enabled
         and _device_retriever is not None
@@ -540,10 +543,29 @@ def _initialize_device_retrieval_sync() -> None:
         return
 
     try:
-        if DEVICE_RETRIEVAL_MODE != "annotate":
+        if DEVICE_RETRIEVAL_MODE not in ("annotate", "replace"):
             raise ValueError(
-                "设备检索只允许 off 或 annotate；Web 服务禁止自动替换模式"
+                "设备检索只允许 off、annotate 或 replace"
             )
+        if RETRIEVAL_ENGINE == "final":
+            from retrieval.production.final_pipeline import FinalPipeline
+
+            if not DB_PATH.is_file():
+                raise FileNotFoundError(f"设备语料不存在: {DB_PATH}")
+            if RETRIEVAL_BGE_MODEL is None or not RETRIEVAL_BGE_MODEL.is_dir():
+                raise FileNotFoundError(
+                    f"BGE 模型目录不存在: {RETRIEVAL_BGE_MODEL}"
+                )
+            if RETRIEVAL_PROMPTS is None or not RETRIEVAL_PROMPTS.is_file():
+                raise FileNotFoundError(f"prompts 文件不存在: {RETRIEVAL_PROMPTS}")
+            _device_retriever = FinalPipeline(
+                str(DB_PATH),
+                str(RETRIEVAL_BGE_MODEL),
+                str(RETRIEVAL_PROMPTS),
+                f"{VLLM_URL}",
+                device=RETRIEVAL_DEVICE,
+            )
+            return
         if not DB_PATH.is_file():
             raise FileNotFoundError(f"设备语料不存在: {DB_PATH}")
         if RETRIEVAL_INDEX_DIR is None:
@@ -589,7 +611,10 @@ def _initialize_device_retrieval_sync() -> None:
         _device_retrieval_error = f"{type(exc).__name__}: {str(exc)[:500]}"
 
 
-def _annotate_device_rows_sync(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _annotate_device_rows_sync(
+    rows: list[dict[str, Any]],
+    auto_apply_device: bool = False,
+) -> dict[str, Any]:
     started = time.perf_counter()
     if not _retrieval_initialization_attempted:
         _initialize_device_retrieval_sync()
@@ -604,6 +629,48 @@ def _annotate_device_rows_sync(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
     if not status["enabled"] or not status["ready"]:
         return result
+
+    if RETRIEVAL_ENGINE == "final":
+        try:
+            annotations = _device_retriever.annotate_rows(rows)
+            replaced_rows = 0
+            if auto_apply_device:
+                replacements = []
+                for annotation in annotations:
+                    row_index = annotation.get("row_index")
+                    picked = annotation.get("picked")
+                    if (
+                        isinstance(row_index, int)
+                        and 0 <= row_index < len(rows)
+                        and picked
+                    ):
+                        replacements.append((row_index, picked[0], annotation))
+                # insert in reverse order so earlier indices stay valid
+                for row_index, device, annotation in sorted(
+                    replacements, key=lambda item: -item[0]
+                ):
+                    _device_retriever.backfill_rows(rows, row_index, device)
+                    annotation["replaced"] = True
+                    replaced_rows += 1
+            result.update(
+                {
+                    "processed_rows": len(annotations),
+                    "replaced_rows": replaced_rows,
+                    "elapsed_ms": round(
+                        (time.perf_counter() - started) * 1000, 1
+                    ),
+                    "query_instruction": None,
+                    "rows": annotations,
+                }
+            )
+            return result
+        except Exception as exc:
+            result["ready"] = False
+            result["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
+            result["elapsed_ms"] = round(
+                (time.perf_counter() - started) * 1000, 1
+            )
+            return result
 
     try:
         from retrieval.production.apply_device_retrieval import (
@@ -637,21 +704,21 @@ def _annotate_device_rows_sync(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 str(original["设备指令号"]),
                 candidates,
                 retriever,
-                "annotate",
+                "replace" if auto_apply_device else "annotate",
                 RETRIEVAL_BGE_THRESHOLD,
                 RETRIEVAL_BGE_MARGIN,
             )
             if replaced:
-                raise RuntimeError(
-                    "annotate 模式意外产生了替换操作，已中止检索后处理"
-                )
+                top = candidates[0] if candidates else {}
+                for field in ("设备类型", "设备单元号", "设备指令号", "设备参数"):
+                    row[field] = top.get(field, "")
             audits.append(
                 {
                     "row_index": row_index,
                     "query": query,
                     "original": original,
                     "decision": decision,
-                    "replaced": False,
+                    "replaced": bool(replaced),
                     "candidates": candidates,
                 }
             )
@@ -684,10 +751,13 @@ def _annotate_device_rows_sync(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 async def _annotate_device_rows(
     rows: list[dict[str, Any]],
+    auto_apply_device: bool = False,
 ) -> dict[str, Any]:
     # SentenceTransformer 的同一实例不并发调用；Base/LoRA 的 vLLM 请求仍并行。
     async with _device_retrieval_lock:
-        return await asyncio.to_thread(_annotate_device_rows_sync, rows)
+        return await asyncio.to_thread(
+            _annotate_device_rows_sync, rows, auto_apply_device
+        )
 
 
 def _normalize_prompt_mode(variant: str = "") -> str:
@@ -736,10 +806,10 @@ def _validate_runtime_config() -> None:
         raise ValueError("AO_VLLM_TIMEOUT/--request-timeout 必须大于 0")
     if DEFAULT_PROMPT_MODE not in {"compressed", "full"}:
         raise ValueError("AO_PROMPT_MODE/--prompt-mode 只能是 compressed 或 full")
-    if DEVICE_RETRIEVAL_MODE not in {"off", "annotate"}:
+    if DEVICE_RETRIEVAL_MODE not in {"off", "annotate", "replace"}:
         raise ValueError(
             "AO_DEVICE_RETRIEVAL_MODE/--device-retrieval-mode "
-            "只能是 off 或 annotate"
+            "只能是 off、annotate 或 replace"
         )
     if RETRIEVAL_DATA_KIND not in {"example", "production"}:
         raise ValueError(
@@ -762,6 +832,7 @@ def _validate_runtime_config() -> None:
 class InferReq(BaseModel):
     ao_text: str
     variant: str = "compare+compressed"
+    auto_apply_device: bool = False
 
 
 class ExportWorkbookReq(BaseModel):
@@ -773,6 +844,7 @@ class ExportWorkbookReq(BaseModel):
     final_rows: list[dict[str, Any]]
     modifications: list[dict[str, Any]]
     generation: dict[str, Any]
+    mode: str = "compare"
 
 
 def _validate_ao_text(raw_text: str) -> str:
@@ -788,6 +860,7 @@ async def _infer_one(
     ao_text: str,
     prompt_mode: str,
     system_prompt: str,
+    auto_apply_device: bool = False,
 ) -> dict[str, Any]:
     payload = {
         "model": model_name,
@@ -821,7 +894,7 @@ async def _infer_one(
         raw_output = _extract_response_text(data)
         table = _parse_json(raw_output)
         usage = data.get("usage")
-        device_retrieval = await _annotate_device_rows(table)
+        device_retrieval = await _annotate_device_rows(table, auto_apply_device)
         return {
             "success": True,
             "model": model_name,
@@ -1238,10 +1311,11 @@ async def export_xlsx(req: ExportWorkbookReq):
         raise HTTPException(400, "没有可导出的结构化测试用例")
     if len(req.final_rows) > 1000:
         raise HTTPException(400, "单次最多导出 1000 行")
-    if len(req.original_rows) != len(req.final_rows):
-        raise HTTPException(400, "原始结果与最终结果行数不一致")
-    if len(req.modifications) > len(req.final_rows):
-        raise HTTPException(400, "修改审计数量不能超过结果行数")
+    if req.mode != "simple":
+        if len(req.original_rows) != len(req.final_rows):
+            raise HTTPException(400, "原始结果与最终结果行数不一致")
+        if len(req.modifications) > len(req.final_rows):
+            raise HTTPException(400, "修改审计数量不能超过结果行数")
     if len(req.ao_text) > 200_000:
         raise HTTPException(400, "AO 原文过长，无法导出")
 
@@ -1260,17 +1334,23 @@ async def export_xlsx(req: ExportWorkbookReq):
         modified_indexes.add(row_index)
 
     try:
-        workbook = await asyncio.to_thread(
-            build_ao_workbook,
-            variant=req.variant,
-            model_name=req.model_name,
-            ao_text=req.ao_text,
-            prompt_mode=req.prompt_mode,
-            original_rows=req.original_rows,
-            final_rows=req.final_rows,
-            modifications=req.modifications,
-            generation=req.generation,
-        )
+        if req.mode == "simple":
+            workbook = await asyncio.to_thread(
+                build_simple_workbook,
+                rows=req.final_rows,
+            )
+        else:
+            workbook = await asyncio.to_thread(
+                build_ao_workbook,
+                variant=req.variant,
+                model_name=req.model_name,
+                ao_text=req.ao_text,
+                prompt_mode=req.prompt_mode,
+                original_rows=req.original_rows,
+                final_rows=req.final_rows,
+                modifications=req.modifications,
+                generation=req.generation,
+            )
     except Exception as exc:
         raise HTTPException(
             500,
@@ -1278,7 +1358,11 @@ async def export_xlsx(req: ExportWorkbookReq):
         ) from exc
 
     timestamp = time.strftime("%Y%m%d_%H%M%S")
-    filename = f"ao_qwen35_{req.variant}_{timestamp}.xlsx"
+    filename = (
+        f"ao_testcase_{timestamp}.xlsx"
+        if req.mode == "simple"
+        else f"ao_qwen35_{req.variant}_{timestamp}.xlsx"
+    )
     return Response(
         content=workbook,
         media_type=(
@@ -1302,6 +1386,7 @@ async def infer_base(req: InferReq):
         ao_text=ao_text,
         prompt_mode=prompt_mode,
         system_prompt=_system_prompt(prompt_mode),
+        auto_apply_device=req.auto_apply_device,
     )
 
 
@@ -1314,6 +1399,7 @@ async def infer_lora(req: InferReq):
         ao_text=ao_text,
         prompt_mode=prompt_mode,
         system_prompt=_system_prompt(prompt_mode),
+        auto_apply_device=req.auto_apply_device,
     )
 
 
@@ -1332,12 +1418,14 @@ async def infer_compare(req: InferReq):
             ao_text=ao_text,
             prompt_mode=prompt_mode,
             system_prompt=system_prompt,
+            auto_apply_device=req.auto_apply_device,
         ),
         _infer_one(
             model_name=VLLM_LORA_MODEL,
             ao_text=ao_text,
             prompt_mode=prompt_mode,
             system_prompt=system_prompt,
+            auto_apply_device=req.auto_apply_device,
         ),
     )
 
@@ -1540,7 +1628,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--device-retrieval-mode",
-        choices=("off", "annotate"),
+        choices=("off", "annotate", "replace"),
         default=DEVICE_RETRIEVAL_MODE,
         help="默认 off；annotate 仅返回 BM25+BGE 候选，不改写模型输出",
     )

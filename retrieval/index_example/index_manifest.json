@@ -1,0 +1,10 @@
+{
+  "format": "device-index-manifest-v2",
+  "devices": "/data/home/yehaotian/ao_project/retrieval/device_corpus.jsonl",
+  "corpus_sha256": "7781f53dec8f85cce3059302c05f484a9d8901a86b9e86166b9f83a77ca6cc5f",
+  "records": 2,
+  "bm25": "/data/home/yehaotian/ao_project/retrieval/index_example/bm25_devices.pkl",
+  "bge_enabled": true,
+  "bge_model": "/data/home/yehaotian/models/BAAI/bge-m3",
+  "bge_query_instruction": "为这个句子生成表示以用于检索相关文章："
+}
