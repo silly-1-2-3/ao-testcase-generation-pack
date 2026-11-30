@@ -643,7 +643,9 @@ function liveModelCard(result,key,label){
     '<div class="result-actions"><button class="btn success small" onclick="exportLiveWorkbook(\''+
     key+"',this,'simple')\">下载表格 Excel</button>"+
     '<button class="btn secondary small" onclick="exportLiveWorkbook(\''+
-    key+"',this,'compare')\">对比版下载</button>"+resetButton+
+    key+"',this,'compare')\">对比版下载</button>"+
+    '<button class="btn secondary small" onclick="sendWorkbook(\''+
+    key+"',this,'simple')\">发送到合作者</button>"+resetButton+
     '<span class="tiny">表格 Excel 仅含测试用例表；对比版含最终结果、原始结果和审计。</span></div>'+
     device+editNotice+'<div class="result-title">当前最终结果（可导出）</div>'+
     renderTable(finalRows)+renderDeviceRetrieval(result.device_retrieval,key)+
@@ -715,6 +717,53 @@ async function exportLiveWorkbook(key,button,mode){
       button.disabled=false;
       button.textContent=oldText;
     },1200);
+  }
+}
+async function sendWorkbook(key,button,mode){
+  const state=liveState[key];
+  const result=state?.result;
+  if(!result?.success||!state.finalRows?.length){
+    window.alert("当前没有可发送的模型结果。");
+    return;
+  }
+  const oldText=button.textContent;
+  button.disabled=true;
+  button.textContent="正在发送……";
+  try{
+    const response=await fetch("/api/export/send",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        variant:key,
+        model_name:result.model||"",
+        ao_text:liveContext.aoText||"",
+        prompt_mode:result.prompt_mode||liveContext.promptMode||"",
+        original_rows:result.table||[],
+        final_rows:state.finalRows,
+        modifications:liveModificationList(key),
+        generation:result.generation||{},
+        mode:mode||"simple"
+      })
+    });
+    const data=await response.json();
+    if(!response.ok){
+      throw new Error(data.detail||data.error||("HTTP "+response.status));
+    }
+    if(data.sent){
+      button.textContent="已发送到合作者";
+      window.alert("Excel 已发送到合作者系统（状态 "+data.collaborator_status+"）。");
+    }else{
+      button.textContent="合作者返回失败";
+      window.alert("合作者系统返回非 2xx（状态 "+data.collaborator_status+"）："+data.collaborator_response);
+    }
+  }catch(error){
+    window.alert("发送失败："+error.message);
+    button.textContent="发送失败";
+  }finally{
+    setTimeout(()=>{
+      button.disabled=false;
+      button.textContent=oldText;
+    },1500);
   }
 }
 let inferenceBusy=false;

@@ -31,11 +31,13 @@ PROTOCOL = (
 )
 SYS_PICK = (
     "你是波音737 AMM设备挑选助手。给定一个操作步骤和一组候选设备，"
-    "从候选中挑选出执行该步骤真正需要的设备。"
+    "从候选中挑选出执行该步骤真正需要的设备，并标明每台设备挂在哪条判据下。"
     "选错的代价远大于少选，没有把握的设备一律不选。"
     "输入中的\"参考执行步骤\"是生成模型的猜测，仅供参考，可能含幻觉（设备单元号/参数/指令号可能错误），"
     "一律以候选目录为准。"
-    "只输出JSON：{\"pick\":[候选编号列表]}，编号是整数。"
+    "输出一个与候选等长的JSON数组，每个元素是[判据下标,顺序]；"
+    "未选中的候选填[-1,-1]，判据下标从0开始，顺序从1开始。"
+    "只输出JSON：{\"pick\":[[判据下标,顺序],...]}。"
 )
 
 
@@ -53,11 +55,36 @@ class FinalPipeline:
         from sentence_transformers import SentenceTransformer
 
         self.prompts = json.loads(Path(prompts_path).read_text(encoding="utf-8"))
+        self.catalog_path = Path(catalog_path)
+        self.dynamic_path = self.catalog_path.with_name(
+            self.catalog_path.stem + ".dynamic" + self.catalog_path.suffix
+        )
+        self.obsolete_path = self.catalog_path.with_name(
+            self.catalog_path.stem + ".obsolete" + self.catalog_path.suffix
+        )
+        self.obsolete: set[tuple[str, ...]] = set()
+
         self.records = [
             json.loads(line)
-            for line in Path(catalog_path).read_text(encoding="utf-8").splitlines()
+            for line in self.catalog_path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+        # 动态新增的设备（加入）追加在静态语料之后
+        if self.dynamic_path.is_file():
+            self.records += [
+                json.loads(line)
+                for line in self.dynamic_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        # 懒删除：标记为过时的设备 key（json 数组形式，逐行）
+        if self.obsolete_path.is_file():
+            for line in self.obsolete_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    try:
+                        self.obsolete.add(tuple(json.loads(line)))
+                    except Exception:
+                        pass
+
         self.devices = [r["device"] for r in self.records]
         self.keys = [self.ident(r["device"]) for r in self.records]
         # 4-field clean index, no train_contexts (leak-free)
@@ -76,6 +103,40 @@ class FinalPipeline:
     def ident(d: dict[str, Any]) -> tuple[str, ...]:
         return tuple(str(d.get(k, "")).strip() for k in FIELDS)
 
+    def add_device(self, device: dict[str, Any]) -> tuple[str, ...]:
+        """动态加入一个设备：编码 + 追加索引 + 持久化到 .dynamic 文件。
+
+        若 key 之前被标记过时，则撤销过时标记（重新启用）。
+        """
+        key = self.ident(device)
+        self.obsolete.discard(key)
+        if key in self.keys:
+            return key
+        text = " ".join(str(device.get(k, "")).strip() for k in FIELDS)
+        v = self.encoder.encode([text], normalize_embeddings=True, show_progress_bar=False)[0]
+        self.vecs = np.vstack([self.vecs, v])
+        self.keys.append(key)
+        self.texts.append(text)
+        self.devices.append(device)
+        self.records.append({"device": device})
+        with self.dynamic_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"device": device}, ensure_ascii=False) + "\n")
+        return key
+
+    def mark_obsolete(self, key: tuple[str, ...]) -> bool:
+        """懒删除：标记一个设备过时（不在索引里删除向量，检索时跳过）+ 持久化到 .obsolete 文件。"""
+        if key not in self.keys or key in self.obsolete:
+            return False
+        self.obsolete.add(key)
+        with self.obsolete_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(list(key), ensure_ascii=False) + "\n")
+        return True
+
+    @property
+    def active_count(self) -> int:
+        """当前有效（未过时）的设备数。"""
+        return sum(1 for k in self.keys if k not in self.obsolete)
+
     @staticmethod
     def extract_query(raw: str) -> str:
         try:
@@ -86,15 +147,36 @@ class FinalPipeline:
             return m.group(1) if m else ""
 
     @staticmethod
-    def parse_pick(raw: str, n: int) -> list[int]:
+    def parse_pick(raw: str, n: int) -> list[tuple[int, int]]:
+        """解析全长 pointwise 输出 {"pick":[[判据下标,顺序],...]} → 长度 n 的 [(x,y),...]"""
+        def _norm(vec):
+            out = []
+            for e in vec:
+                if isinstance(e, (list, tuple)) and len(e) >= 2:
+                    try:
+                        out.append((int(e[0]), int(e[1])))
+                    except (ValueError, TypeError):
+                        out.append((-1, -1))
+                else:
+                    out.append((-1, -1))
+            return (out + [(-1, -1)] * n)[:n]
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict) and isinstance(obj.get("pick"), list):
+                return _norm(obj["pick"])
+        except Exception:
+            pass
         objs = re.findall(r"\{[^{}]*\}", raw, re.S)
         for o in objs:
-            m = re.search(r'"pick"\s*:\s*\[([^\]]*)\]', o)
+            m = re.search(r'"pick"\s*:\s*\[(.*)\]', o)
             if m:
-                nums = [int(x) for x in re.findall(r"\d+", m.group(1))]
-                return [x for x in nums if 0 <= x < n]
-        nums = [int(x) for x in re.findall(r"\d+", raw)]
-        return [x for x in nums if 0 <= x < n]
+                pairs = re.findall(r"\[([^\[\]]*)\]", m.group(1))
+                out = []
+                for p in pairs:
+                    nums = [int(x) for x in re.findall(r"-?\d+", p)]
+                    out.append((nums[0], nums[1]) if len(nums) >= 2 else (-1, -1))
+                return (out + [(-1, -1)] * n)[:n]
+        return [(-1, -1)] * n
 
     def _chat(self, model: str, messages: list[dict], temperature: float, max_tokens: int = 1024) -> str:
         import httpx
@@ -130,14 +212,17 @@ class FinalPipeline:
                 continue
             v = self.encoder.encode([q], normalize_embeddings=True, show_progress_bar=False)[0]
             dense = self.vecs @ v
-            for idx in np.argsort(-dense, kind="stable")[:100]:
+            # 扩大候选窗口以补偿被跳过的过时项
+            for idx in np.argsort(-dense, kind="stable")[:200]:
                 key = self.keys[int(idx)]
+                if key in self.obsolete:
+                    continue
                 best[key] = max(best.get(key, -1e9), float(dense[idx]))
         order = sorted(best, key=lambda k: -best[k])
         top_keys = order[:topk]
         return top_keys, [best[k] for k in top_keys]
 
-    def pick(self, context: Any, top10: list[tuple[str, ...]]) -> tuple[list[tuple[str, ...]], list[dict], str]:
+    def pick(self, context: Any, top10: list[tuple[str, ...]]) -> tuple[list[tuple[str, ...]], list[tuple[int, int]], list[dict], str]:
         cands = []
         for pos, key in enumerate(top10):
             idx = self.keys.index(key)
@@ -151,18 +236,21 @@ class FinalPipeline:
             })
         user = json.dumps({"步骤": context, "候选": cands}, ensure_ascii=False)
         raw = self._chat(
-            "picker",
+            "picker_v3",
             [{"role": "system", "content": SYS_PICK}, {"role": "user", "content": user}],
             1.0,
             256,
         )
-        picks = self.parse_pick(raw, len(top10))
-        return [top10[p] for p in picks], cands, raw
+        vec = self.parse_pick(raw, len(top10))
+        picked_pos = [(i, x, y) for i, (x, y) in enumerate(vec) if x >= 0 and y >= 0]
+        picked_keys = [top10[i] for i, x, y in picked_pos]
+        picked_xy = [(x, y) for i, x, y in picked_pos]
+        return picked_keys, picked_xy, cands, raw
 
     def run(self, context: Any) -> dict[str, Any]:
         queries = self.route_queries(context)
         top10, top10_scores = self.retrieve(queries, topk=10)
-        picked, cands, raw = self.pick(context, top10)
+        picked, picked_xy, cands, raw = self.pick(context, top10)
         # resolve picked keys back to full device dicts
         picked_devices = []
         for key in picked:
@@ -173,6 +261,7 @@ class FinalPipeline:
             "top10": top10,
             "top10_scores": top10_scores,
             "picked_keys": picked,
+            "picked_xy": picked_xy,
             "picked_devices": picked_devices,
             "candidates": cands,
             "picker_raw": raw,
@@ -239,6 +328,8 @@ class FinalPipeline:
             top10_keys = out["top10"]
             top10_scores = out["top10_scores"]
             picked_keys = list(out["picked_keys"])
+            picked_xy = list(out["picked_xy"])
+            xy_map = dict(zip(picked_keys, picked_xy))
             # order candidates: picker-selected first, then the rest by dense score
             ordered = picked_keys + [k for k in top10_keys if k not in picked_keys]
             score_map = dict(zip(top10_keys, top10_scores))
@@ -246,6 +337,7 @@ class FinalPipeline:
             for pos, key in enumerate(ordered):
                 dev = dict(zip(FIELDS, key))
                 score = score_map.get(key)
+                xy = xy_map.get(key, (-1, -1))
                 candidates.append({
                     **dev,
                     "设备指令主键": "|".join(str(x) for x in key),
@@ -256,6 +348,8 @@ class FinalPipeline:
                     "bge_score": round(score, 4) if score is not None else None,
                     "bge_margin_to_second": None,
                     "picked": key in picked_keys,
+                    "判据下标": xy[0],
+                    "顺序": xy[1],
                 })
             results.append({
                 "row_index": idx,
@@ -270,16 +364,20 @@ class FinalPipeline:
                 "queries": out["queries"],
                 "top10": [dict(zip(FIELDS, k)) for k in top10_keys],
                 "picked": out["picked_devices"],
+                "picked_xy": picked_xy,
                 "picker_raw": out["picker_raw"],
             })
         return results
 
     @staticmethod
-    def backfill_rows(rows: list[dict], row_index: int, device: dict[str, Any]) -> dict[str, Any]:
+    def backfill_rows(rows: list[dict], row_index: int, device: dict[str, Any],
+                      criterion_index: int | None = None) -> dict[str, Any]:
         """Write the picked device under the criterion of the step at row_index.
 
-        Rule-based: attach the device to a measurement criterion (录值/选值) if any,
-        else the last criterion.  Sets that criterion's "是否使用设备" to "是".
+        Prefer the picker's criterion_index (0-based into the step's 判据 list).
+        Falls back to the old rule (first 录值/选值 criterion, else last) when
+        criterion_index is None or out of range.  Sets that criterion's
+        "是否使用设备" to "是".
 
         If the generation model already emitted an 执行步骤 row (its own guess),
         REPLACE that row's device fields instead of adding a duplicate; the picker's
@@ -307,16 +405,19 @@ class FinalPipeline:
             "设备参数": device.get("设备参数", ""),
             "判据关联标志": "",
         }
-        # prefer measurement/selection criteria (录值/选值) over action-only (仅操作)
-        measure_idx = [
-            j for j in criteria_idx
-            if str(rows[j].get("操作类型", "")).strip() in ("录值", "选值")
-        ]
-        target = (
-            measure_idx[0]
-            if measure_idx
-            else (criteria_idx[-1] if criteria_idx else None)
-        )
+        # picker 的判据下标 → target criterion；否则规则化兜底
+        if criterion_index is not None and 0 <= criterion_index < len(criteria_idx):
+            target = criteria_idx[criterion_index]
+        else:
+            measure_idx = [
+                j for j in criteria_idx
+                if str(rows[j].get("操作类型", "")).strip() in ("录值", "选值")
+            ]
+            target = (
+                measure_idx[0]
+                if measure_idx
+                else (criteria_idx[-1] if criteria_idx else None)
+            )
         if target is not None:
             rows[target]["是否使用设备"] = "是"
 
@@ -338,6 +439,57 @@ class FinalPipeline:
             "target_criterion_index": target,
             "device": device_row,
         }
+
+
+    @staticmethod
+    def backfill_rows_multi(rows: list[dict], row_index: int,
+                            picked_devices: list[dict[str, Any]],
+                            picked_xy: list[tuple[int, int]]) -> dict[str, Any]:
+        """Replace the step's 执行步骤 rows with the picker's devices under their 判据."""
+        criteria_idx: list[int] = []
+        device_idx: list[int] = []
+        for j in range(row_index + 1, len(rows)):
+            r = rows[j]
+            if not isinstance(r, dict):
+                continue
+            lvl = str(r.get("步骤层级", "")).strip()
+            if lvl == "判据":
+                criteria_idx.append(j)
+            elif lvl == "执行步骤":
+                device_idx.append(j)
+            elif lvl in ("步骤", "用例"):
+                break
+
+        for j in reversed(device_idx):
+            rows.pop(j)
+
+        def _make(d):
+            return {
+                "步骤层级": "执行步骤",
+                "设备类型": d.get("设备类型", ""),
+                "设备单元号": d.get("设备单元号", ""),
+                "设备指令号": d.get("设备指令号", ""),
+                "设备参数": d.get("设备参数", ""),
+                "判据关联标志": "",
+            }
+
+        order = sorted(
+            range(len(picked_devices)),
+            key=lambda i: (picked_xy[i][0], picked_xy[i][1]),
+            reverse=True,
+        )
+        inserted = 0
+        for i in order:
+            device = picked_devices[i]
+            x, y = picked_xy[i]
+            if 0 <= x < len(criteria_idx):
+                target = criteria_idx[x]
+                rows[target]["是否使用设备"] = "是"
+                rows.insert(target + 1, _make(device))
+            else:
+                rows.insert(row_index + 1, _make(device))
+            inserted += 1
+        return {"inserted": inserted}
 
 
 if __name__ == "__main__":

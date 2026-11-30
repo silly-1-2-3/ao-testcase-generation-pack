@@ -191,6 +191,10 @@ VLLM_LORA_MODEL = os.environ.get(
 ).strip()
 VLLM_API_KEY = os.environ.get("VLLM_API_KEY", "").strip()
 
+# 合作者系统：Excel 上传目标（POST 整个 xlsx 到该 URL）。为空则「发送」功能不可用。
+COLLABORATOR_URL = os.environ.get("AO_COLLABORATOR_URL", "").strip()
+COLLABORATOR_FIELD = os.environ.get("AO_COLLABORATOR_FIELD", "file").strip()
+
 INFER_TEMPERATURE = float(os.environ.get("AO_TEMPERATURE", "0"))
 INFER_TOP_P = float(os.environ.get("AO_TOP_P", "1"))
 INFER_MAX_TOKENS = int(os.environ.get("AO_MAX_TOKENS", "8192"))
@@ -639,17 +643,19 @@ def _annotate_device_rows_sync(
                 for annotation in annotations:
                     row_index = annotation.get("row_index")
                     picked = annotation.get("picked")
+                    picked_xy = annotation.get("picked_xy")
                     if (
                         isinstance(row_index, int)
                         and 0 <= row_index < len(rows)
                         and picked
+                        and picked_xy
                     ):
-                        replacements.append((row_index, picked[0], annotation))
+                        replacements.append((row_index, picked, picked_xy, annotation))
                 # insert in reverse order so earlier indices stay valid
-                for row_index, device, annotation in sorted(
+                for row_index, picked, picked_xy, annotation in sorted(
                     replacements, key=lambda item: -item[0]
                 ):
-                    _device_retriever.backfill_rows(rows, row_index, device)
+                    _device_retriever.backfill_rows_multi(rows, row_index, picked, picked_xy)
                     annotation["replaced"] = True
                     replaced_rows += 1
             result.update(
@@ -1302,9 +1308,8 @@ async def infer_qwen3(_: InferReq):
 
 
 @app.post("/api/export/xlsx")
-async def export_xlsx(req: ExportWorkbookReq):
-    """下载一个模型结果；不在服务器保存用户编辑后的副本。"""
-
+async def _prepare_workbook(req: ExportWorkbookReq) -> tuple[bytes, str]:
+    """校验 + 构建 workbook，返回 (workbook_bytes, filename)。"""
     if req.variant not in {"base", "lora"}:
         raise HTTPException(400, "variant 只能是 base 或 lora")
     if not req.final_rows:
@@ -1363,6 +1368,13 @@ async def export_xlsx(req: ExportWorkbookReq):
         if req.mode == "simple"
         else f"ao_qwen35_{req.variant}_{timestamp}.xlsx"
     )
+    return workbook, filename
+
+
+@app.post("/api/export/xlsx")
+async def export_xlsx(req: ExportWorkbookReq):
+    """下载一个模型结果；不在服务器保存用户编辑后的副本。"""
+    workbook, filename = await _prepare_workbook(req)
     return Response(
         content=workbook,
         media_type=(
@@ -1375,6 +1387,37 @@ async def export_xlsx(req: ExportWorkbookReq):
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@app.post("/api/export/send")
+async def send_xlsx(req: ExportWorkbookReq):
+    """把同一个 Excel 发送到合作者系统（POST 到 AO_COLLABORATOR_URL）。"""
+    if not COLLABORATOR_URL:
+        raise HTTPException(503, "未配置合作者系统地址（AO_COLLABORATOR_URL）")
+    workbook, filename = await _prepare_workbook(req)
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.post(
+                COLLABORATOR_URL,
+                files={
+                    COLLABORATOR_FIELD: (
+                        filename,
+                        workbook,
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                },
+            )
+    except Exception as exc:
+        raise HTTPException(
+            502,
+            f"发送到合作者系统失败: {type(exc).__name__}: {str(exc)[:300]}",
+        ) from exc
+    return {
+        "sent": resp.status_code < 400,
+        "collaborator_status": resp.status_code,
+        "collaborator_response": resp.text[:500],
+        "filename": filename,
+    }
 
 
 @app.post("/api/infer/base")
