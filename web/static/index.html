@@ -857,6 +857,7 @@ async function checkHealth(){
       statusItem("设备指令语料",data.retrieval_db?(data.retrieval_data_label+" · "+data.retrieval_corpus_records+" 条"):"尚未配置",data.retrieval_db?(data.retrieval_data_kind==="example"?"warn":"ok"):"warn",data.retrieval_db_path)+
       statusItem("BM25+BGE 检索",retrievalState[0],retrievalState[1],retrievalDetail)+
       statusItem("检索索引 / BGE",data.retrieval_ready?"已加载":"未加载",data.retrieval_ready?"ok":(data.retrieval_enabled?"bad":"info"),(data.retrieval_index_dir||"未配置")+" | "+(data.retrieval_bge_model||"未配置"))+
+      statusItem("索引更新",data.retrieval_fully_updated?"已完全更新":"未完全更新",data.retrieval_fully_updated?"ok":"warn","有效 "+Number(data.retrieval_active_records||0)+" 条 · 过时 "+Number(data.retrieval_obsolete_records||0)+" 条")+
       statusItem("外部 Qwen API","离线禁用（预期）","info","研发服务仅访问本机 vLLM")+
       statusItem("Base 模型",data.base_model_available?"运行中":"未注册",data.base_model_available?"ok":"bad",data.base_model)+
       statusItem("Base + LoRA",data.lora_model_available?"运行中":"未注册",data.lora_model_available?"ok":"bad",data.lora_model)+

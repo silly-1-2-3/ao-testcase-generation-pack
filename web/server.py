@@ -514,6 +514,13 @@ def _device_retrieval_status() -> dict[str, Any]:
         "data_kind": RETRIEVAL_DATA_KIND,
         "data_label": RETRIEVAL_DATA_LABEL,
         "corpus_records": _retrieval_corpus_records(),
+        "active_records": (
+            _device_retriever.active_count if _device_retriever is not None else None
+        ),
+        "obsolete_records": (
+            len(_device_retriever.obsolete) if _device_retriever is not None else None
+        ),
+        "fully_updated": ready,
         "devices_path": str(DB_PATH),
         "index_dir": (
             str(RETRIEVAL_INDEX_DIR)
@@ -1556,6 +1563,9 @@ async def health():
         "retrieval_data_kind": retrieval["data_kind"],
         "retrieval_data_label": retrieval["data_label"],
         "retrieval_corpus_records": retrieval["corpus_records"],
+        "retrieval_active_records": retrieval["active_records"],
+        "retrieval_obsolete_records": retrieval["obsolete_records"],
+        "retrieval_fully_updated": retrieval["fully_updated"],
         "retrieval_index_dir": retrieval["index_dir"],
         "retrieval_bge_model": retrieval["bge_model"],
         "retrieval_device": retrieval["device"],

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,8 @@ class FinalPipeline:
             self.texts, batch_size=16, normalize_embeddings=True, show_progress_bar=False
         )
         self.vllm_url = vllm_url.rstrip("/")
+        # 动态索引的并发保护：vecs/keys/records/obsolete 一起更新时保持一致快照
+        self._lock = threading.Lock()
 
     @staticmethod
     def ident(d: dict[str, Any]) -> tuple[str, ...]:
@@ -107,27 +110,30 @@ class FinalPipeline:
         """动态加入一个设备：编码 + 追加索引 + 持久化到 .dynamic 文件。
 
         若 key 之前被标记过时，则撤销过时标记（重新启用）。
+        编码（慢）在锁外做；索引变更（快）在锁内做，保证与 retrieve 一致。
         """
         key = self.ident(device)
-        self.obsolete.discard(key)
-        if key in self.keys:
-            return key
         text = " ".join(str(device.get(k, "")).strip() for k in FIELDS)
         v = self.encoder.encode([text], normalize_embeddings=True, show_progress_bar=False)[0]
-        self.vecs = np.vstack([self.vecs, v])
-        self.keys.append(key)
-        self.texts.append(text)
-        self.devices.append(device)
-        self.records.append({"device": device})
+        with self._lock:
+            self.obsolete.discard(key)
+            if key in self.keys:
+                return key
+            self.vecs = np.vstack([self.vecs, v])
+            self.keys.append(key)
+            self.texts.append(text)
+            self.devices.append(device)
+            self.records.append({"device": device})
         with self.dynamic_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"device": device}, ensure_ascii=False) + "\n")
         return key
 
     def mark_obsolete(self, key: tuple[str, ...]) -> bool:
         """懒删除：标记一个设备过时（不在索引里删除向量，检索时跳过）+ 持久化到 .obsolete 文件。"""
-        if key not in self.keys or key in self.obsolete:
-            return False
-        self.obsolete.add(key)
+        with self._lock:
+            if key not in self.keys or key in self.obsolete:
+                return False
+            self.obsolete.add(key)
         with self.obsolete_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(list(key), ensure_ascii=False) + "\n")
         return True
@@ -206,16 +212,21 @@ class FinalPipeline:
             return dict(ex.map(_one, ROUTES))
 
     def retrieve(self, queries: dict[str, str], topk: int = 10) -> tuple[list[tuple[str, ...]], list[float]]:
+        # 取索引的一致快照（锁内），编码与点积（慢）在锁外做
+        with self._lock:
+            vecs = self.vecs
+            keys = list(self.keys)
+            obsolete = set(self.obsolete)
         best: dict[tuple[str, ...], float] = {}
         for _, q in queries.items():
             if not q:
                 continue
             v = self.encoder.encode([q], normalize_embeddings=True, show_progress_bar=False)[0]
-            dense = self.vecs @ v
+            dense = vecs @ v
             # 扩大候选窗口以补偿被跳过的过时项
             for idx in np.argsort(-dense, kind="stable")[:200]:
-                key = self.keys[int(idx)]
-                if key in self.obsolete:
+                key = keys[int(idx)]
+                if key in obsolete:
                     continue
                 best[key] = max(best.get(key, -1e9), float(dense[idx]))
         order = sorted(best, key=lambda k: -best[k])
