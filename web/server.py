@@ -46,7 +46,7 @@ TRAIN_DIR = PROJECT_ROOT / "train"
 EVAL_ROOT = PROJECT_ROOT / "eval_results"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-from xlsx_export import build_ao_workbook, build_simple_workbook
+from xlsx_export import build_ao_workbook, build_simple_workbook, build_simple_workbook_xls
 
 
 def _parse_cors_origins(raw_value: str) -> list[str]:
@@ -1315,8 +1315,8 @@ async def infer_qwen3(_: InferReq):
 
 
 @app.post("/api/export/xlsx")
-async def _prepare_workbook(req: ExportWorkbookReq) -> tuple[bytes, str]:
-    """校验 + 构建 workbook，返回 (workbook_bytes, filename)。"""
+async def _prepare_workbook(req: ExportWorkbookReq) -> tuple[bytes, str, str]:
+    """校验 + 构建 workbook，返回 (workbook_bytes, filename, media_type)。"""
     if req.variant not in {"base", "lora"}:
         raise HTTPException(400, "variant 只能是 base 或 lora")
     if not req.final_rows:
@@ -1348,7 +1348,7 @@ async def _prepare_workbook(req: ExportWorkbookReq) -> tuple[bytes, str]:
     try:
         if req.mode == "simple":
             workbook = await asyncio.to_thread(
-                build_simple_workbook,
+                build_simple_workbook_xls,
                 rows=req.final_rows,
             )
         else:
@@ -1370,24 +1370,22 @@ async def _prepare_workbook(req: ExportWorkbookReq) -> tuple[bytes, str]:
         ) from exc
 
     timestamp = time.strftime("%Y%m%d_%H%M%S")
-    filename = (
-        f"ao_testcase_{timestamp}.xlsx"
-        if req.mode == "simple"
-        else f"ao_qwen35_{req.variant}_{timestamp}.xlsx"
-    )
-    return workbook, filename
+    if req.mode == "simple":
+        filename = f"ao_testcase_{timestamp}.xls"
+        media_type = "application/vnd.ms-excel"
+    else:
+        filename = f"ao_qwen35_{req.variant}_{timestamp}.xlsx"
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return workbook, filename, media_type
 
 
 @app.post("/api/export/xlsx")
 async def export_xlsx(req: ExportWorkbookReq):
     """下载一个模型结果；不在服务器保存用户编辑后的副本。"""
-    workbook, filename = await _prepare_workbook(req)
+    workbook, filename, media_type = await _prepare_workbook(req)
     return Response(
         content=workbook,
-        media_type=(
-            "application/vnd.openxmlformats-officedocument."
-            "spreadsheetml.sheet"
-        ),
+        media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",
@@ -1401,7 +1399,7 @@ async def send_xlsx(req: ExportWorkbookReq):
     """把同一个 Excel 发送到合作者系统（POST 到 AO_COLLABORATOR_URL）。"""
     if not COLLABORATOR_URL:
         raise HTTPException(503, "未配置合作者系统地址（AO_COLLABORATOR_URL）")
-    workbook, filename = await _prepare_workbook(req)
+    workbook, filename, media_type = await _prepare_workbook(req)
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.post(
@@ -1410,7 +1408,7 @@ async def send_xlsx(req: ExportWorkbookReq):
                     COLLABORATOR_FIELD: (
                         filename,
                         workbook,
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        media_type,
                     )
                 },
             )

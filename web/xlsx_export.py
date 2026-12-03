@@ -629,6 +629,46 @@ def _simple_sheet_xml(rows: list[dict[str, Any]], columns: list[str]) -> str:
     )
 
 
+def build_simple_workbook_xls(rows: list[dict[str, Any]]) -> bytes:
+    """Return a single-sheet .xls (BIFF) workbook with only the test-case table.
+
+    无「序号/行号」列；表头为 CANONICAL_COLUMNS（21 列）。
+    """
+    import xlwt
+
+    columns = list(CANONICAL_COLUMNS)
+    wb = xlwt.Workbook(encoding="utf-8")
+    ws = wb.add_sheet("测试用例")
+
+    header_style = xlwt.easyxf(
+        "font: bold on; align: wrap on, vert centre; "
+        "pattern: pattern solid, fore_colour gray25; borders: bottom thin"
+    )
+    cell_style = xlwt.easyxf("align: wrap on, vert top")
+    exec_style = xlwt.easyxf("align: wrap on, vert top; font: colour blue")
+
+    for col, name in enumerate(columns):
+        ws.write(0, col, name, header_style)
+        ws.col(col).width = int(COLUMN_WIDTHS.get(name, 20) * 256)
+    ws.row(0).height_mismatch = True
+    ws.row(0).height = 400
+
+    for i, row in enumerate(rows, 1):
+        style = (
+            exec_style
+            if str(row.get("步骤层级", "")).strip() == "执行步骤"
+            else cell_style
+        )
+        for col, name in enumerate(columns):
+            ws.write(i, col, row.get(name, ""), style)
+        ws.row(i).height_mismatch = True
+        ws.row(i).height = 600
+
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def build_simple_workbook(rows: list[dict[str, Any]]) -> bytes:
     """Return a single-sheet workbook containing only the test-case table."""
     columns = _ordered_columns(rows, rows)
