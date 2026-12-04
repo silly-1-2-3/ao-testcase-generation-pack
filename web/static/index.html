@@ -699,7 +699,7 @@ async function exportLiveWorkbook(key,button,mode){
     const blob=await response.blob();
     const disposition=response.headers.get("Content-Disposition")||"";
     const matched=/filename="?([^";]+)"?/i.exec(disposition);
-    const filename=matched?.[1]||("ao_qwen35_"+key+".xlsx");
+    const filename=matched?.[1]||("ao_qwen35_"+key+".xls");
     const url=URL.createObjectURL(blob);
     const link=document.createElement("a");
     link.href=url;

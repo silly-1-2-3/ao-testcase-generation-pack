@@ -786,6 +786,265 @@ def build_simple_workbook(rows: list[dict[str, Any]]) -> bytes:
     return output.getvalue()
 
 
+def build_ao_workbook_xls(
+    *,
+    variant: str,
+    model_name: str,
+    ao_text: str,
+    prompt_mode: str,
+    original_rows: list[dict[str, Any]],
+    final_rows: list[dict[str, Any]],
+    modifications: list[dict[str, Any]],
+    generation: dict[str, Any],
+) -> bytes:
+    """Return a complete .xls (BIFF) workbook as bytes.
+
+    内容与 build_ao_workbook 等价：3 个 sheet（最终结果 / 原始模型结果 /
+    修改审计）+ 元信息块 + 表格 + 绿色(人工修改)/橙色(执行步骤)高亮。
+    与 build_simple_workbook_xls 一致，去掉「行号」列。
+    """
+    import xlwt
+
+    variant_label = (
+        "Qwen3.5-9B Base + LoRA"
+        if variant == "lora"
+        else "Qwen3.5-9B Base"
+    )
+    exported_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
+    columns = _ordered_columns(original_rows, final_rows)
+    modified_indexes = {
+        int(item.get("row_index", -1))
+        for item in modifications
+        if isinstance(item, dict)
+        and str(item.get("row_index", "")).lstrip("-").isdigit()
+    }
+    column_count = len(columns)
+    last_col = column_count - 1
+
+    # 样式（xlwt 内置 56 色调色板近似原配色）
+    title_style = xlwt.easyxf(
+        "font: bold on, colour white, height 320; "
+        "align: horiz centre, vert centre; "
+        "pattern: pattern solid, fore_colour dark_blue"
+    )
+    label_style = xlwt.easyxf(
+        "font: bold on, colour dark_blue; "
+        "align: horiz left, vert centre, wrap on; "
+        "pattern: pattern solid, fore_colour light_blue; borders: bottom thin"
+    )
+    value_style = xlwt.easyxf(
+        "align: horiz left, vert centre, wrap on; borders: bottom thin"
+    )
+    header_style = xlwt.easyxf(
+        "font: bold on, colour white; align: horiz centre, vert centre, wrap on; "
+        "pattern: pattern solid, fore_colour blue; borders: bottom thin"
+    )
+    even_style = xlwt.easyxf("align: vert top, wrap on; borders: bottom thin")
+    odd_style = xlwt.easyxf(
+        "align: vert top, wrap on; pattern: pattern solid, fore_colour ice_blue; "
+        "borders: bottom thin"
+    )
+    exec_style = xlwt.easyxf(
+        "align: vert top, wrap on; pattern: pattern solid, fore_colour light_orange; "
+        "borders: bottom thin"
+    )
+    modified_style = xlwt.easyxf(
+        "align: vert top, wrap on; pattern: pattern solid, fore_colour light_green; "
+        "borders: bottom thin"
+    )
+    audit_header = xlwt.easyxf(
+        "font: bold on, colour white; align: horiz centre, vert centre, wrap on; "
+        "pattern: pattern solid, fore_colour purple_ega; borders: bottom thin"
+    )
+    audit_note = xlwt.easyxf(
+        "align: horiz left, vert centre, wrap on; "
+        "pattern: pattern solid, fore_colour light_orange"
+    )
+
+    def _set_widths(ws, cols: list[str], widths: dict[str, float]) -> None:
+        for i, name in enumerate(cols):
+            width = widths.get(name)
+            if width is None:
+                width = max(12, min(40, len(str(name)) * 2 + 4))
+            ws.col(i).width = int(width * 256)
+
+    def _write_metadata(ws, title: str, description: str, mods_count: int) -> None:
+        ws.write_merge(0, 0, 0, last_col, title, title_style)
+        ws.row(0).height_mismatch = True
+        ws.row(0).height = 400
+        ws.row(1).height_mismatch = True
+        ws.row(1).height = 120
+
+        ws.write(2, 0, "模型版本", label_style)
+        ws.write_merge(2, 2, 1, 2, variant_label, value_style)
+        ws.write(2, 3, "模型服务名", label_style)
+        ws.write_merge(2, 2, 4, 5, model_name, value_style)
+        ws.write(2, 6, "人工修改", label_style)
+        ws.write_merge(2, 2, 7, last_col, mods_count, value_style)
+        ws.row(2).height_mismatch = True
+        ws.row(2).height = 340
+
+        ws.write(3, 0, "导出时间", label_style)
+        ws.write_merge(3, 3, 1, 2, exported_at, value_style)
+        ws.write(3, 3, "Prompt 模式", label_style)
+        ws.write_merge(3, 3, 4, 5, prompt_mode, value_style)
+        ws.write(3, 6, "生成参数", label_style)
+        ws.write_merge(3, 3, 7, last_col, _stringify(generation), value_style)
+        ws.row(3).height_mismatch = True
+        ws.row(3).height = 380
+
+        ws.write(4, 0, "AO 原文", label_style)
+        ws.write_merge(4, 4, 1, last_col, ao_text, value_style)
+        ws.row(4).height_mismatch = True
+        ws.row(4).height = 720
+
+        ws.write(5, 0, "工作表说明", label_style)
+        ws.write_merge(5, 5, 1, last_col, description, value_style)
+        ws.row(5).height_mismatch = True
+        ws.row(5).height = 460
+
+        ws.row(6).height_mismatch = True
+        ws.row(6).height = 120
+
+    def _write_result_sheet(
+        ws,
+        title: str,
+        description: str,
+        rows: list[dict[str, Any]],
+        mods_count: int,
+        modified_idx: set[int],
+    ) -> None:
+        _write_metadata(ws, title, description, mods_count)
+        header_row = 7
+        for col, name in enumerate(columns):
+            ws.write(header_row, col, name, header_style)
+        ws.row(header_row).height_mismatch = True
+        ws.row(header_row).height = 420
+        for i, row in enumerate(rows):
+            if i in modified_idx:
+                style = modified_style
+            elif str(row.get("步骤层级", "")).strip() == "执行步骤":
+                style = exec_style
+            else:
+                style = even_style if i % 2 == 0 else odd_style
+            for col, name in enumerate(columns):
+                ws.write(header_row + 1 + i, col, _stringify(row.get(name, "")), style)
+            ws.row(header_row + 1 + i).height_mismatch = True
+            ws.row(header_row + 1 + i).height = 560
+        # 冻结表头
+        ws.set_panes_frozen(True)
+        ws.set_horz_split_pos(header_row + 1)
+
+    def _write_audit_sheet(ws) -> None:
+        audit_columns = list(AUDIT_COLUMNS)
+        acount = len(audit_columns)
+        alast = acount - 1
+        ws.write_merge(0, 0, 0, alast, "设备检索人工修改审计", title_style)
+        ws.row(0).height_mismatch = True
+        ws.row(0).height = 400
+        ws.row(1).height_mismatch = True
+        ws.row(1).height = 120
+        ws.write(2, 0, "模型版本", label_style)
+        ws.write_merge(2, 2, 1, 2, variant_label, value_style)
+        ws.write(2, 3, "模型服务名", label_style)
+        ws.write_merge(2, 2, 4, 5, model_name, value_style)
+        ws.write(2, 6, "导出时间", label_style)
+        ws.write_merge(2, 2, 7, alast, exported_at, value_style)
+        ws.row(2).height_mismatch = True
+        ws.row(2).height = 340
+        ws.write(3, 0, "审计说明", label_style)
+        ws.write_merge(
+            3, 3, 1, alast,
+            "仅记录用户在网页中明确点击“应用此候选”产生的修改；"
+            "模型原始结果保存在“原始模型结果”工作表。",
+            value_style,
+        )
+        ws.row(3).height_mismatch = True
+        ws.row(3).height = 460
+        ws.row(4).height_mismatch = True
+        ws.row(4).height = 120
+        for col, name in enumerate(audit_columns):
+            ws.write(5, col, name, audit_header)
+        ws.row(5).height_mismatch = True
+        ws.row(5).height = 420
+
+        for audit_index, modification in enumerate(
+            sorted(
+                modifications,
+                key=lambda item: int(item.get("row_index", 0) or 0),
+            ),
+            start=1,
+        ):
+            original = modification.get("original")
+            original = original if isinstance(original, dict) else {}
+            final = modification.get("final")
+            final = final if isinstance(final, dict) else {}
+            candidate = modification.get("candidate")
+            candidate = candidate if isinstance(candidate, dict) else {}
+            values = [
+                audit_index,
+                int(modification.get("row_index", 0) or 0) + 1,
+                original.get("设备类型", ""),
+                final.get("设备类型", ""),
+                original.get("设备指令号", ""),
+                final.get("设备指令号", ""),
+                final.get("设备单元号", original.get("设备单元号", "")),
+                final.get("设备参数", original.get("设备参数", "")),
+                candidate.get("设备指令主键", ""),
+                candidate.get("设备指令功能说明", ""),
+                candidate.get("bm25_rank"),
+                candidate.get("bge_rank"),
+                candidate.get("bge_score"),
+                candidate.get("bge_margin_to_second"),
+                modification.get("source_decision", ""),
+                modification.get("applied_at", ""),
+            ]
+            style = modified_style if audit_index % 2 == 0 else even_style
+            for col, value in enumerate(values):
+                ws.write(5 + audit_index, col, _stringify(value), style)
+            ws.row(5 + audit_index).height_mismatch = True
+            ws.row(5 + audit_index).height = 520
+
+        if not modifications:
+            ws.write_merge(6, 6, 0, alast, "本次导出没有人工应用设备检索候选。", audit_note)
+            ws.row(6).height_mismatch = True
+            ws.row(6).height = 380
+        ws.set_panes_frozen(True)
+        ws.set_horz_split_pos(6)
+
+    wb = xlwt.Workbook(encoding="utf-8")
+
+    ws_final = wb.add_sheet("最终结果")
+    _set_widths(ws_final, columns, COLUMN_WIDTHS)
+    _write_result_sheet(
+        ws_final,
+        title=f"AO 结构化测试用例 · 最终结果 · {variant_label}",
+        description="绿色行为用户基于设备检索候选主动修改的行；橙色行为执行步骤。",
+        rows=final_rows,
+        mods_count=len(modifications),
+        modified_idx=modified_indexes,
+    )
+
+    ws_original = wb.add_sheet("原始模型结果")
+    _set_widths(ws_original, columns, COLUMN_WIDTHS)
+    _write_result_sheet(
+        ws_original,
+        title=f"AO 结构化测试用例 · 原始模型结果 · {variant_label}",
+        description="此工作表保存模型最初生成的结构化结果，不包含人工设备候选修改。",
+        rows=original_rows,
+        mods_count=0,
+        modified_idx=set(),
+    )
+
+    ws_audit = wb.add_sheet("修改审计")
+    _set_widths(ws_audit, list(AUDIT_COLUMNS), AUDIT_WIDTHS)
+    _write_audit_sheet(ws_audit)
+
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def build_ao_workbook(
     *,
     variant: str,

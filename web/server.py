@@ -46,7 +46,12 @@ TRAIN_DIR = PROJECT_ROOT / "train"
 EVAL_ROOT = PROJECT_ROOT / "eval_results"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-from xlsx_export import build_ao_workbook, build_simple_workbook, build_simple_workbook_xls
+from xlsx_export import (
+    build_ao_workbook,
+    build_ao_workbook_xls,
+    build_simple_workbook,
+    build_simple_workbook_xls,
+)
 
 
 def _parse_cors_origins(raw_value: str) -> list[str]:
@@ -1353,7 +1358,7 @@ async def _prepare_workbook(req: ExportWorkbookReq) -> tuple[bytes, str, str]:
             )
         else:
             workbook = await asyncio.to_thread(
-                build_ao_workbook,
+                build_ao_workbook_xls,
                 variant=req.variant,
                 model_name=req.model_name,
                 ao_text=req.ao_text,
@@ -1372,10 +1377,9 @@ async def _prepare_workbook(req: ExportWorkbookReq) -> tuple[bytes, str, str]:
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     if req.mode == "simple":
         filename = f"ao_testcase_{timestamp}.xls"
-        media_type = "application/vnd.ms-excel"
     else:
-        filename = f"ao_qwen35_{req.variant}_{timestamp}.xlsx"
-        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = f"ao_qwen35_{req.variant}_{timestamp}.xls"
+    media_type = "application/vnd.ms-excel"
     return workbook, filename, media_type
 
 
