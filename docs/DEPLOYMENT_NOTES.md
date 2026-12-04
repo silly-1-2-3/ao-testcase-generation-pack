@@ -30,3 +30,13 @@
 2. web server 启动命令：`--max-tokens 2048` 保持或按需调大（但必须 < max-model-len）。
 3. `final_pipeline.py` 的 `pick()` 与 `_chat()` 的 `max_tokens` 一般不用动
    （picker/route query 输出都很短），除非要更长的 route query。
+
+## Python 依赖（Excel 导出）
+
+- **`xlwt`**（写 .xls / BIFF 格式）：表格下载、对比版下载、合并导出、发送到合作者
+  现在都输出 `.xls`（不再 `.xlsx`），由 `web/xlsx_export.py` 的
+  `build_simple_workbook_xls` / `build_ao_workbook_xls` 生成。
+  安装：`pip install xlwt`（当前 A100 已装 1.3.0）。
+- 代码里是**函数内懒加载**（`import xlwt` 写在函数体里），所以就算环境没装 xlwt，
+  web server 也能正常启动；只有触发 .xls 导出时才会报错。部署前记得装。
+- 其它 Excel 依赖：`openpyxl` 仅用于本仓库外的读回/调试，运行期不依赖。
